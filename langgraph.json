@@ -1,0 +1,9 @@
+{
+  "name": "autolabel",
+  "dependencies": ["."],
+  "graphs": {
+    "main": "./agents/main/agent.py:graph",
+    "yt_scraper": "./agents/yt_scraper/agent.py:graph",
+    "labeling": "./agents/labeling/agent.py:graph"
+  }
+}

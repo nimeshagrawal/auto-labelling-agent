@@ -1,0 +1,56 @@
+# Concept spec for MASK labelling on images: kitchen objects with exhaustive public GT (COCO val2017, boxes + masks),
+# imported as pseudo-videos (autolabel.boxes.imageset, one image per frame). Used to test boxes, masks and the box
+# training loop (autolabel.boxes.rescorer) on non-customer data: scripts/scenario_boxes_coco.py.
+
+concept: coco_kitchen_mask
+version: 1
+description: a pixel mask of each cup, bowl, bottle, knife and sink
+question: is a cup, bowl, bottle, knife or sink visible in this image?
+label_type: mask
+window_s: 4
+fps: 4
+positive_label: cup
+
+hard_negatives:
+  bowl: a bowl
+  bottle: a bottle
+
+prompts:
+  positive: [a cup, a mug]
+  negative: [a plate]
+
+boxes:
+  classes:
+    cup: [a cup, a mug, a coffee cup]
+    bowl: [a bowl]
+    bottle: [a bottle]
+    knife: [a knife, a kitchen knife]
+    sink: [a sink, a kitchen sink]
+  det_fps: 4                  # = fps: every image is a keyframe
+  box_threshold: 0.1
+  max_dets: 20
+  iou: 0.5
+  merge_iou: 0.7
+  verifiers: [qwen3vl-8b]
+  verify_min_score: 0.05
+  segment_min_score: 0.3
+
+keywords: [kitchen]
+
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+
+budgets:
+  download_gb: 0.0
+  human_review_pct: 12
+  audit_pct: 5
+
+qc:
+  initial_band: [0.1, 0.9]
+
+target:
+  metric: ap
+  floor: 0.85

@@ -1,0 +1,52 @@
+# Concept spec: a person vacuuming the floor (home kitchen-floor cameras, 5 min uploads). Pilot 2026-11-02: 100
+# videos with video-level reviewer yes/no. 8 s windows: floor cleaning lasts minutes.
+# 4 s window variant of floor_vacuuming (short handling moments, floor-cleaning interactions 2026-11-05).
+
+concept: floor_vacuuming_w4
+version: 1
+description: a person vacuuming the floor
+question: is a person VACUUMING the floor in this clip (an upright, stick, handheld or canister vacuum cleaner moved
+  over the floor)? Sweeping, mopping, or a robot vacuum with nobody using it does not count.
+label_type: temporal_segment
+window_s: 4
+fps: 4
+positive_label: vacuuming
+hard_negatives:
+  sweeping: sweeping with a broom
+  mopping: mopping with a wet mop
+  robot_vacuum: a robot vacuum moving on its own
+prompts:
+  positive:
+  - a person vacuuming a kitchen floor
+  - a person using a stick vacuum cleaner on the floor
+  negative:
+  - a person sweeping the floor with a broom
+  - a person mopping the floor
+detect:
+  prompt: a person. a mop. a broom. a vacuum cleaner.
+  focus: person
+  context:
+  - mop
+  - broom
+  - vacuum cleaner
+keywords:
+- vacuuming
+- floor cleaning
+- kitchen floor
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+budgets:
+  download_gb: 3.5
+  human_review_pct: 12
+  audit_pct: 5
+qc:
+  initial_band:
+  - 0.1
+  - 0.9
+  target_silver_precision: 0.95
+target:
+  metric: ap
+  floor: 0.85

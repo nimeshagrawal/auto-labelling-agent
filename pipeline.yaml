@@ -1,0 +1,63 @@
+# One-command pipeline settings: prompt -> YouTube search -> screening -> download -> labels -> clips.
+#   python3 run_pipeline.py "find 40 videos of <action>: <what must be visible>. Not: <look-alikes>"
+# Edit this file for your machine (GPUs, model weights, docker images); nothing else needs changing.
+# ${VAR} is replaced from the environment (e.g. ${USER}).
+
+docker:
+  name_prefix: pipeline-${USER}    # model containers are <name_prefix>-<model>, e.g. pipeline-alice-reviso
+  pipeline_image: autolabel-pipeline   # image for the search/download/label code; built on first run
+
+hf_home: ""                  # Hugging Face cache for repo-id weights; empty: $HF_HOME or ~/.cache/huggingface
+
+# Model servers (vLLM, OpenAI API on 127.0.0.1:<port>). Each runs in its own docker container on its own GPU.
+# weights: a Hugging Face repo id (served from hf_home, downloaded there on first start) or a model directory
+#          (a Hugging Face snapshot dir works; its blobs are mounted too).
+models:
+  qwen3vl:
+    image: vllm/vllm-openai:v0.12.0
+    weights: Qwen/Qwen3-VL-8B-Instruct
+    gpu: 0
+    port: 8031
+    gpu_memory_utilization: 0.80   # lower it when the GPU is shared with other processes
+    args: [--max-model-len, "12288", --limit-mm-per-prompt, '{"image":16,"video":1}',
+           --enable-auto-tool-choice, --tool-call-parser, hermes]
+  reviso:                          # Reviso-9B (Qwen3.5-9B fine-tune, HF TengfeiLiuCoder/Reviso); needs vLLM >= 0.19
+    image: vllm/vllm-openai:latest
+    weights: TengfeiLiuCoder/Reviso
+    gpu: 1
+    port: 8032
+    gpu_memory_utilization: 0.80   # GPUs are shared; 0.80 fits next to other processes
+    chat_template: docker/reviso_nothink_chat_template.jinja   # thinking off, else p(yes) cannot be read
+    args: [--dtype, bfloat16, --media-io-kwargs, '{"video": {"fps": 4}}', --generation-config, vllm,
+           --max-model-len, "12288", --limit-mm-per-prompt, '{"image":16,"video":1}', --max-num-seqs, "16"]
+
+# Which model does which job (names from `models`). The same model may do several jobs.
+use:
+  search: qwen3vl          # plans the YouTube queries and screens titles (Reviso mishandles these structured calls)
+  thumbnails: reviso       # checks 3 YouTube thumbnails per video for hands-on footage (AUC 0.93 vs Qwen3-VL 0.86)
+  labeller: reviso         # labels every 8 s window of the downloaded videos (best of 4 VLMs in our tests)
+
+stop_models_when_done: false  # free the GPUs after a run; false keeps them up for the next prompt (saves ~5 min)
+
+output_dir: outputs/runs     # one folder per run (relative to the repo)
+
+search:
+  thumbnail_check: true      # drop videos whose thumbnails show no hands-on footage (ads, talking, animation)
+  thumbnail_min: 0.9         # keep a video when one thumbnail scores at least this
+  review: true               # ask you to approve the list before downloading; false (or --yes) approves it as is
+
+download:
+  yt_dlp: yt-dlp             # inside the pipeline image (with deno for YouTube's JS challenge)
+  format: "bv[height<=360][vcodec^=avc1]/bv[height<=360]/b[height<=360]"   # 360p video only, as the engine
+  rate_limit: 1M             # per download; keeps a shared uplink usable
+  workers: 2
+  max_gb: 5                  # stop downloading after this much in one run
+  cookies: ""                # path to cookies.txt (Netscape format) when YouTube asks to "confirm you're not a bot"
+  proxy: ""                  # e.g. socks5://host:1080, another way past that block
+
+label:
+  window_s: 8                # each video is cut into windows of this length
+  fps: 4                     # frames per second the labeller sees (project rule: >= 4)
+  threshold: 0.5             # a window is positive when p(yes) >= this; windows.csv keeps every score
+  concurrency: 16
+  save_clips: true           # cut each positive segment into segments/<video>_<start>-<end>.mp4

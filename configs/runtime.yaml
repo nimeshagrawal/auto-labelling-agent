@@ -1,0 +1,88 @@
+# Runtime configuration shared by every concept. Paths are relative to the repo root unless absolute.
+# Data lives under /data so the model containers (which mount /data) see the same absolute paths.
+
+paths:
+  data_root: data
+  hf_home: /data/hf_cache
+
+resources:
+  gpu: 1                    # the ONLY GPU this project may use (GPU0/2/3 belong to other services); env AUTOLABEL_GPU
+                            # overrides it for the engine and the model containers alike
+  gpu_reserve_mb: 2048      # headroom kept free on GPU1 when starting model containers
+  keep_services: []         # compose services a loop never stops and always restarts after a job, e.g. [qwen3vl]
+                            # when the chat agents use that Qwen3-VL as their LLM
+  cpu_workers: 8            # thread/process pools on the shared 96-core box
+  ffmpeg_threads: 2
+  torch_threads: 8
+  dataloader_workers: 4
+  ram_min_free_gb: 32       # refuse heavy steps when available RAM drops below this
+
+network:                    # the servers share ONE 100 Mbps uplink
+  max_workers: 2
+  rate_limit: 500K          # yt-dlp --limit-rate per worker (2 x 500K = ~8 Mbps)
+  sleep_requests: 2
+  max_gb_per_run: 2.0       # hard cap per run; exceeding it needs --approve-gb
+  max_gb_per_day: 5.0
+  est_mb_per_min_360p: 1.8  # measured: whole 360p video-only download
+
+tools:
+  yt_dlp: .venv-ytdlp/bin/yt-dlp   # created by scripts/setup_ytdlp.sh (system yt-dlp is too old for YouTube)
+  ffmpeg: ffmpeg
+  ffprobe: ffprobe
+
+docker:
+  compose_file: docker/docker-compose.models.yml
+  project: autolabel        # compose project name: `models down` only ever touches these containers
+  health_timeout_s: 900
+
+llm:                        # local Qwen used for text screening, spec drafting and planning (no cloud LLMs)
+  model: qwen3vl-8b         # registry id of an openai_vlm model that can also answer text prompts
+
+training:
+  external:
+    name: external_framework
+    # Command template for the external data-prep/training framework. {config} is the generated config path.
+    # Left empty until the framework's entry point is agreed; `autolabel train --trainer external` then does a dry run.
+    command: ""
+  box_detector:             # autolabel.boxes.detector_train: closed-set detector fine-tuned on a concept's box GT
+    base_weights: data/external/yolo11l.pt   # COCO-pretrained Ultralytics YOLO11-L (local copy, no download)
+    epochs: 120
+    imgsz: 1024
+    batch: 8
+    val_groups: 2           # GT videos / image groups held out for early stopping
+    patience: 30
+    min_images: 20          # fewer exhaustively labelled frames: no training
+
+loop:
+  training: false           # label-only engine: dataset/train/benchmark/promote steps run only when true (or --training)
+
+ranking:                    # orchestrator.ranker: re-rank the model library from recent reviewer verdicts
+  enabled: true
+  half_life_rounds: 3       # a review round 3 rounds old counts half (0 disables)
+  half_life_days: 14        # and a review 14 days old counts half (0 disables); both multiply
+  max_rounds: 20            # review rounds pooled at most
+  min_decay: 0.01           # older rounds weigh less than this: not pooled
+  margin: 0.02              # metric gain over the current pipeline needed to switch
+  min_support: 30           # decayed reviewed windows a candidate needs
+  min_pos: 5                # decayed positive windows
+  min_neg: 5                # decayed negative windows
+  min_videos: 3             # videos in the paired comparison (bootstrap clusters)
+  confidence: 0.9           # one-sided video-bootstrap lower bound of the gain must be > 0
+  bootstrap: 200
+  seed: 0
+  use_weights: true         # inverse-sampling weights from the QC route
+  max_new_windows: 2000     # GPU budget per rerank: new stage-window model calls on reviewed windows
+  max_gpu_s: 900            # GPU budget per rerank: estimated model seconds (measured stage costs)
+  backfill: true            # score older pooled rounds for candidates that missed them (same budget)
+  calib_min_per_class: 10   # Platt refit for a new pipeline needs this many reviewed windows per class
+  include_students: false   # concept students saw reviewed pool windows in training: in-sample there
+  manage_models: true       # start model containers the shadow scoring needs (GPU1 only)
+  history_keep: 50
+
+memory:                     # autolabel.memory: reviewed windows as few-shot examples in VLM prompts (no training)
+  enabled: true             # AUTOLABEL_MEMORY=0 or --no-memory turns it off for one command
+  k: 6                      # examples retrieved per window (before the model's context budget drops any)
+  max_example_images: 0     # keyframes per prompt (text-only examples by default)
+  emb_model: siglip-so400m  # window embedding for retrieval (mean SigLIP frame embedding)
+  min_sim: 0.5              # ignore memory items less similar than this
+  sync: true                # refresh the memory from the label store's reviews (label step and feedback step)

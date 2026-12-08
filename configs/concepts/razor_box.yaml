@@ -1,0 +1,66 @@
+# Concept spec for BOX labelling: a box around every razor / shaver on the 4 fps frames.
+# label_type bbox_track: the planner enumerates box pipelines (autolabel.boxes.pipelines) instead of window
+# classifiers, and the bake-off / ranker scores them with box metrics (AP50, mean IoU) on box GT
+# (autolabel.boxes.gt JSONL) or on reviewer verdicts (accept / reject / correct / missed).
+
+concept: razor_box
+version: 1
+description: a razor or shaver (cartridge, safety, straight razor, electric shaver, face blade) visible in the frame
+question: is a razor or a shaver visible in this clip?
+label_type: bbox_track
+window_s: 4
+fps: 4
+positive_label: razor
+
+hard_negatives:
+  beard_trimmer: a guarded beard trimmer or hair clipper
+  toothbrush: a toothbrush or electric toothbrush
+
+# Used by the window-level parts of the engine (screening, VLM window questions); boxes come from `boxes:`.
+prompts:
+  positive:
+    - a photo of a hand holding a razor
+    - a close-up of a razor blade
+    - a man holding an electric shaver
+  negative:
+    - a man holding a beard trimmer
+    - a person holding a toothbrush
+
+detect:
+  prompt: a razor. an electric shaver.
+  focus: razor
+  context: [hand]
+
+# Box labelling settings (autolabel.boxes.spec.BoxSpec)
+boxes:
+  classes:
+    razor: [a razor, a safety razor, a straight razor, an electric shaver]
+  det_fps: 1                 # keyframes per second taken from the 4 fps frames (>= 1)
+  box_threshold: 0.1         # low on purpose: AP needs the score tail; the operating threshold is fitted on GT / reviews
+  max_dets: 10
+  iou: 0.5
+  merge_iou: 0.7            # merge same-class boxes found by different queries
+  verifiers: [qwen3vl-8b]    # VLM crop verifier candidates (one VLM call per box)
+  verify_min_score: 0.05
+
+keywords: [razor, shaver, shave, shaving]
+
+gt:
+  split_by: channel
+  seed_videos: 20
+  pool_videos: 15
+  random_seed: 0
+
+budgets:
+  download_gb: 0.5
+  human_review_pct: 12
+  audit_pct: 5
+
+qc:
+  initial_band: [0.1, 0.9]
+  target_silver_precision: 0.95
+
+target:
+  metric: ap
+  floor: 0.6
+  promote_margin: 0.005

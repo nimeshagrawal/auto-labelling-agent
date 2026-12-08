@@ -1,0 +1,54 @@
+# Concept spec: a person interacting with a broom or a dustpan. floor-cleaning sheet 2026-11-04: the reviewers mark INTERACTIONS with the tool (holding, carrying, using,
+# bucket handling, hand-wiping the floor), not only the cleaning action (floor_* concepts). 
+
+concept: broom_interaction
+version: 1
+description: a person interacting with a broom or a dustpan
+question: 'is a person INTERACTING with a broom or a dustpan and brush in this clip? Counts: sweeping, holding or
+  carrying a broom or dustpan, picking it up or putting it away, emptying the dustpan. Does not count: a broom only
+  leaning there with nobody touching it, mopping, vacuuming.'
+label_type: temporal_segment
+window_s: 8
+fps: 4
+positive_label: broom_interaction
+hard_negatives:
+  idle_broom: a broom standing untouched
+  mop: holding or using a mop
+  vacuum: holding or using a vacuum cleaner
+prompts:
+  positive:
+  - a person holding or carrying a broom
+  - a person sweeping the floor with a broom
+  - a person using a dustpan and brush
+  negative:
+  - an empty kitchen floor
+  - a person cooking at the stove
+detect:
+  prompt: a person. a mop. a bucket. a broom. a dustpan. a vacuum cleaner.
+  focus: person
+  context:
+  - mop
+  - bucket
+  - broom
+  - dustpan
+  - vacuum cleaner
+keywords:
+- broom interaction
+- floor cleaning
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+budgets:
+  download_gb: 0.0
+  human_review_pct: 12
+  audit_pct: 5
+qc:
+  initial_band:
+  - 0.1
+  - 0.9
+  target_silver_precision: 0.95
+target:
+  metric: ap
+  floor: 0.85

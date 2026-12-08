@@ -1,0 +1,263 @@
+# Model library containers for the autolabel engine. GPU1 ONLY (GPU0/2/3 belong to other services).
+#
+# Start/stop through autolabel.models.manager.ModelManager (`autolabel models up/down`), which plans GPU1
+# memory from configs/registry.yaml (gpu_mem_gb) and forwards AUTOLABEL_DATA / AUTOLABEL_RUNTIME.
+# By hand, ALWAYS pass --profile '*' (otherwise `down` silently leaves the profile services running):
+#   docker compose -f docker/docker-compose.models.yml -p autolabel --profile '*' up -d siglip gdino qwen3vl
+#   docker compose -f docker/docker-compose.models.yml -p autolabel --profile '*' down
+#
+# Memory plan (L40, 46 GB): qwen3vl 26 + siglip 4 + gdino 3 fit together. internvl / qwen25vl (33 GB each)
+# need qwen3vl stopped. Images are never pulled or built here (pull_policy: never; vllm/vllm-openai:v0.12.0
+# is already local and also carries torch/transformers/fastapi for the autolabel model server).
+# Ports bind to 127.0.0.1 only: vLLM can read any image/video under /data, so it must not face the network.
+#
+# Another machine (e.g. the demo host): every host-specific value has an env override, defaults = this host.
+#   AUTOLABEL_GPU (1; ModelManager sets it from resources.gpu)  AUTOLABEL_ROOT (repo)  AUTOLABEL_MOUNT (/data)  AUTOLABEL_HF_HOME  QWEN3VL_MODEL
+#   AUTOLABEL_UID (1008:1008)  SAM3_IMAGE (sam3:latest)  QWEN3VL_* (vLLM settings, see the qwen3vl service)
+#   REVISO_IMAGE (vllm/vllm-openai:latest)  REVISO_MODEL  REVISO_MOUNT (/data2)  REVISO_GPU_UTIL (0.6)
+# and runtime.yaml (resources.gpu, paths.hf_home) via AUTOLABEL_RUNTIME.
+
+name: autolabel
+
+x-gpu1: &gpu1
+  reservations:
+    devices:
+      - driver: nvidia
+        device_ids: ["${AUTOLABEL_GPU:-1}"]          # inside the container GPU1 is cuda:0
+        capabilities: [gpu]
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "20m", max-file: "3"}
+
+# autolabel model server (python -m autolabel.models.server): code is bind-mounted from the repo, not baked in.
+x-server: &server
+  image: vllm/vllm-openai:v0.12.0
+  pull_policy: never
+  entrypoint: ["python3", "-m", "autolabel.models.server"]
+  working_dir: ${AUTOLABEL_ROOT:-/opt/autolabel}
+  user: "${AUTOLABEL_UID:-1008:1008}"
+  init: true                       # model loading runs before uvicorn installs signal handlers
+  volumes: ["${AUTOLABEL_MOUNT:-/data}:${AUTOLABEL_MOUNT:-/data}"]
+  environment:
+    PYTHONPATH: ${AUTOLABEL_ROOT:-/opt/autolabel}
+    HF_HOME: ${AUTOLABEL_HF_HOME:-/data/hf_cache}
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+    AUTOLABEL_IN_CONTAINER: "1"
+    HOME: /tmp
+    AUTOLABEL_DATA: ${AUTOLABEL_DATA:-${AUTOLABEL_ROOT:-/opt/autolabel}/data}
+    AUTOLABEL_RUNTIME: ${AUTOLABEL_RUNTIME:-${AUTOLABEL_ROOT:-/opt/autolabel}/configs/runtime.yaml}
+  labels: {autolabel.project: "1"}
+  mem_limit: 24g
+  cpus: 8
+  shm_size: 8g
+  restart: "no"
+  logging: *logging
+  deploy:
+    resources: *gpu1
+
+# vLLM OpenAI servers (entrypoint `vllm serve`). Flags below were verified in the shaving trials with docker run.
+# /data is read-only here: vLLM only reads weights and media.
+x-vllm: &vllm
+  image: vllm/vllm-openai:v0.12.0
+  pull_policy: never
+  ipc: host
+  volumes: ["${AUTOLABEL_MOUNT:-/data}:${AUTOLABEL_MOUNT:-/data}:ro"]
+  environment:
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+    VLLM_NO_USAGE_STATS: "1"       # no telemetry on the shared uplink
+    DO_NOT_TRACK: "1"
+    # e.g. expandable_segments:True on a shared GPU: frees the allocator's fragmentation (~0.7 GB seen beside the
+    # Qwen3.5 service, where a 200 MB spike ran Qwen3-VL out of memory); empty = torch's default
+    PYTORCH_CUDA_ALLOC_CONF: "${VLLM_ALLOC_CONF:-}"
+  labels: {autolabel.project: "1"}
+  mem_limit: 64g
+  cpus: 16
+  restart: "no"
+  logging: *logging
+  deploy:
+    resources: *gpu1
+
+services:
+  siglip:                          # registry: siglip-so400m (~4 GB)
+    <<: *server
+    command: ["--model", "siglip-so400m", "--port", "8000"]
+    ports: ["127.0.0.1:8101:8000"]
+
+  gdino:                           # registry: gdino-base (~3 GB)
+    <<: *server
+    command: ["--model", "gdino-base", "--port", "8000"]
+    ports: ["127.0.0.1:8102:8000"]
+
+  clip:                            # registry: clip-vit-l14 (~3 GB)
+    <<: *server
+    profiles: ["extra"]
+    command: ["--model", "clip-vit-l14", "--port", "8000"]
+    ports: ["127.0.0.1:8103:8000"]
+
+  # ---- box / mask labelling (profile "boxes": not part of the default temporal set) ----
+  mmgdino:                         # registry: mmgdino-large (MM-Grounding-DINO large, open-vocab detector)
+    <<: *server
+    profiles: ["boxes"]
+    command: ["--model", "mmgdino-large", "--port", "8000"]
+    ports: ["127.0.0.1:8104:8000"]
+
+  owlv2:                           # registry: owlv2-large
+    <<: *server
+    profiles: ["boxes"]
+    command: ["--model", "owlv2-large", "--port", "8000"]
+    ports: ["127.0.0.1:8105:8000"]
+
+  owlv2b:                          # registry: owlv2-base (cheaper)
+    <<: *server
+    profiles: ["boxes"]
+    command: ["--model", "owlv2-base", "--port", "8000"]
+    ports: ["127.0.0.1:8106:8000"]
+
+  sam3:                            # registry: sam3 (box-prompted masks + text concept detection)
+    <<: *server
+    image: ${SAM3_IMAGE:-sam3:latest}             # local image with Meta's sam3 package; transformers 4.57 cannot load SAM3
+    profiles: ["boxes"]
+    environment:                   # = the server anchor's env + a user name (uid 1008 has no passwd entry in this
+      PYTHONPATH: ${AUTOLABEL_ROOT:-/opt/autolabel}   # image and torch's cache dir lookup calls getpwuid)
+      HF_HOME: ${AUTOLABEL_HF_HOME:-/data/hf_cache}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      AUTOLABEL_IN_CONTAINER: "1"
+      HOME: /tmp
+      USER: autolabel
+      LOGNAME: autolabel
+      TORCHINDUCTOR_CACHE_DIR: /tmp/torchinductor
+      AUTOLABEL_DATA: ${AUTOLABEL_DATA:-${AUTOLABEL_ROOT:-/opt/autolabel}/data}
+      AUTOLABEL_RUNTIME: ${AUTOLABEL_RUNTIME:-${AUTOLABEL_ROOT:-/opt/autolabel}/configs/runtime.yaml}
+    command: ["--model", "sam3", "--port", "8000"]
+    ports: ["127.0.0.1:8107:8000"]
+
+  qwen3vl:                         # registry: qwen3vl-8b (26 GB = 0.55 x 46 GB)
+    <<: *vllm
+    command:
+      - --model
+      - ${QWEN3VL_MODEL:-Qwen/Qwen3-VL-8B-Instruct}
+      - --served-model-name
+      - qwen3vl
+      - --gpu-memory-utilization
+      - "${QWEN3VL_GPU_UTIL:-0.55}"
+      - --max-model-len
+      - "${QWEN3VL_MAX_LEN:-12288}"
+      - --allowed-local-media-path
+      - ${AUTOLABEL_MOUNT:-/data}
+      - --limit-mm-per-prompt
+      - '${QWEN3VL_MM_LIMIT:-{"image":16,"video":1}}'
+      - --max-num-seqs
+      - "${QWEN3VL_MAX_SEQS:-16}"
+      - --max-num-batched-tokens       # prefill chunk; 2048 = vLLM's default here. The low-memory profile sets 6144 (the
+      - "${QWEN3VL_MAX_BATCHED_TOKENS:-2048}"   # whole context): a chunk boundary inside an image crashed Qwen3-VL ("masked scatter")
+      - --kv-cache-dtype               # fp8 halves the context memory per token (the agents need ~6k tokens of context
+      - "${QWEN3VL_KV_CACHE_DTYPE:-auto}"   # beside the shared service on GPU1); auto = the model's dtype
+      - --enable-auto-tool-choice      # the agents (chat UI) use this model as their LLM and call tools through it;
+      - --tool-call-parser             # without these two flags vLLM refuses every request that carries tools
+      - hermes
+      - "${QWEN3VL_EXTRA_ARG:---disable-log-stats}"   # e.g. --enforce-eager: no CUDA graphs, ~1 GB less beside a grown tenant
+    ports: ["127.0.0.1:8021:8000"]
+
+  internvl:                        # registry: internvl3.5-8b (24 GB at 0.5: fits beside a 17.5 GB tenant on GPU1)
+    <<: *vllm
+    profiles: ["extra"]
+    command:
+      - --model
+      - ${AUTOLABEL_HF_HOME:-/data/hf_cache}/hub/models--OpenGVLab--InternVL3_5-8B/snapshots/9bb6a56ad9cc69db95e2d4eeb15a52bbcac4ef79
+      - --served-model-name
+      - internvl
+      - --trust-remote-code
+      - --gpu-memory-utilization
+      - "0.5"
+      - --max-model-len
+      - "16384"
+      - --allowed-local-media-path
+      - ${AUTOLABEL_MOUNT:-/data}
+      - --limit-mm-per-prompt
+      - '{"image":${INTERNVL_MAX_IMAGES:-16}}'   # 32 for 8 s windows at 4 fps
+      - --mm-processor-kwargs
+      - '{"max_dynamic_patch":1}'
+      - --max-num-seqs
+      - "16"
+    ports: ["127.0.0.1:8022:8000"]
+
+  qwen25vl:                        # registry: qwen2.5vl-7b (24 GB at 0.5: fits beside a 17.5 GB tenant on GPU1)
+    <<: *vllm
+    profiles: ["extra"]
+    command:
+      - --model
+      - ${AUTOLABEL_HF_HOME:-/data/hf_cache}/hub/models--Qwen--Qwen2.5-VL-7B-Instruct/snapshots/cc594898137f460bfe9f0759e9844b3ce807cfb5
+      - --served-model-name
+      - qwen25
+      - --gpu-memory-utilization
+      - "0.5"
+      - --max-model-len
+      - "16384"
+      - --allowed-local-media-path
+      - ${AUTOLABEL_MOUNT:-/data}
+      - --limit-mm-per-prompt
+      - '{"image":0,"video":1}'
+      - --max-num-seqs
+      - "16"
+    ports: ["127.0.0.1:8023:8000"]
+
+  tarsier2:                        # registry: tarsier2-7b (21 GB at 0.45). Weights: omni-research/Tarsier2-7b-0115 (gated:
+    <<: *vllm                      # accept the licence on Hugging Face), then `python3 scripts/prepare_tarsier2.py <dir>`
+    profiles: ["extra"]
+    command:
+      - --model
+      - ${TARSIER2_MODEL:-/data/models/Tarsier2-7b-0115}
+      - --served-model-name
+      - tarsier2
+      - --trust-remote-code
+      - --hf-overrides                 # the checkpoint says TarsierForConditionalGeneration (Tarsier 1, CLIP vision)
+      - '{"architectures":["Tarsier2ForConditionalGeneration"]}'
+      - --chat-template                # its own template needs Tarsier's processor (num_vision_tokens); vLLM's Tarsier2
+      - ${AUTOLABEL_ROOT:-/opt/autolabel}/docker/tarsier2_chat_template.jinja   # processor takes Qwen2-VL placeholders
+      - --gpu-memory-utilization
+      - "0.45"
+      - --max-model-len
+      - "12288"
+      - --allowed-local-media-path
+      - ${AUTOLABEL_MOUNT:-/data}
+      - --limit-mm-per-prompt
+      - '{"image":32,"video":1}'
+      - --max-num-seqs
+      - "8"
+    ports: ["127.0.0.1:8024:8000"]
+
+  reviso:                          # registry: reviso-9b, the default window labeller (our benchmark log s18). Qwen3.5-9B needs
+    <<: *vllm                      # vLLM >= 0.19, not the anchor's v0.12.0 (REVISO_IMAGE; with 0.31 also add --trust-request-mm-kwargs)
+    image: ${REVISO_IMAGE:-vllm/vllm-openai:latest}   # local tag on this host = vLLM 0.19.0 (sha256:e7bbd20c), no pull
+    profiles: ["extra"]
+    volumes:                       # the weights live outside /data on the bake-off host
+      - "${AUTOLABEL_MOUNT:-/data}:${AUTOLABEL_MOUNT:-/data}:ro"
+      - "${REVISO_MOUNT:-/data2}:${REVISO_MOUNT:-/data2}:ro"
+    command:
+      - --model
+      - ${REVISO_MODEL:-TengfeiLiuCoder/Reviso}
+      - --served-model-name
+      - reviso
+      - --dtype
+      - bfloat16
+      - --chat-template                # thinking off: pre-fills an empty <think></think>, else the first token is <think>
+      - ${AUTOLABEL_ROOT:-/opt/autolabel}/docker/reviso_nothink_chat_template.jinja
+      - --media-io-kwargs              # vLLM's video loader samples 2 fps unless told; mm_processor_kwargs fps alone
+      - '{"video": {"fps": 4}}'        # does not change it (32 frames per 8 s clip verified from the prompt tokens)
+      - --generation-config
+      - vllm
+      - --gpu-memory-utilization
+      - "${REVISO_GPU_UTIL:-0.6}"
+      - --max-model-len
+      - "12288"
+      - --allowed-local-media-path
+      - ${AUTOLABEL_MOUNT:-/data}
+      - --limit-mm-per-prompt
+      - '{"image":32,"video":1}'
+      - --max-num-seqs
+      - "16"
+    ports: ["127.0.0.1:8025:8000"]

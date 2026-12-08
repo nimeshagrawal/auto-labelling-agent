@@ -1,0 +1,71 @@
+# Concept spec: a person washing their hands (temporal action, 4 s windows). Scenario test 2026-10-16: an action
+# unrelated to shaving, chosen by the user. Data: 3 public Wikimedia Commons clips (CC BY-SA / public domain,
+# data/scenario_handwashing_20261016/manifest.json). Zero-shot: pretrained models only.
+
+concept: hand_washing
+version: 1
+description: a person washing their hands with water and soap at a sink
+question: >-
+  is a person WASHING their hands in this clip (hands under running water, or rubbing soapy hands together at a
+  sink)? Drying hands, only turning the tap, or rubbing hand sanitizer without water does not count.
+label_type: temporal_segment
+window_s: 4
+fps: 4
+positive_label: washing_hands
+
+hard_negatives:
+  drying_hands: drying hands with a towel or a hand dryer
+  using_sanitizer: rubbing hand sanitizer into the hands without water
+  operating_tap: only turning the tap on or off
+  washing_object: washing dishes, food or another object
+
+prompts:
+  positive:
+    - a person washing their hands under running water
+    - a person rubbing soapy hands together at a sink
+  negative:
+    - a person drying their hands with a paper towel
+    - a person using hand sanitizer
+
+detect:
+  prompt: a hand. a sink. a tap.
+  focus: hand
+  context: [sink, tap]
+
+keywords: [hand washing, wash hands, hand hygiene]
+
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+
+budgets:
+  download_gb: 0.05
+  human_review_pct: 12
+  audit_pct: 5
+
+qc:
+  initial_band: [0.1, 0.9]
+  target_silver_precision: 0.95
+
+target:
+  metric: ap
+  floor: 0.85
+
+# Who / where the action is: on the keyframes of every window labelled washing_hands, detect the hands and keep the one
+# Qwen3-VL confirms (loop step `boxes`, autolabel.boxes.labels.action_boxes): the labels carry boxes, not only time
+# segments. Accuracy of this construction measured on restaurant footage in our benchmark log (action boxes).
+boxes:
+  classes:
+    washing_hands: [a pair of hands, a hand under a tap]
+  det_fps: 2
+  box_threshold: 0.1
+  max_dets: 5
+  iou: 0.5
+  merge_iou: 0.7
+  detectors: [owlv2-base]
+  verifiers: [qwen3vl-8b]
+  verify_prompt: "This image shows detected hands in the middle, with its surroundings. First answer yes or no: is this person washing their hands right now?\nThen give the object. Format exactly: <yes|no>; <object>\nobject one of: {label}, other"
+  verify_min_score: 0.05
+  segment_min_score: 0.3     # action boxes keep checked boxes with score >= this

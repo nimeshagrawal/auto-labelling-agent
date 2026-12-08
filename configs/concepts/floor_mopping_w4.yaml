@@ -1,0 +1,52 @@
+# Concept spec: a person mopping the floor with a mop (home kitchen-floor cameras, 5 min uploads). Pilot 2026-11-02: 100
+# videos with video-level reviewer yes/no. 8 s windows: floor cleaning lasts minutes.
+# 4 s window variant of floor_mopping (short handling moments, floor-cleaning interactions 2026-11-05).
+
+concept: floor_mopping_w4
+version: 1
+description: a person mopping the floor with a mop
+question: is a person MOPPING the floor in this clip (pushing a wet mop or a spray mop / Swiffer across the floor)?
+  Sweeping with a broom, vacuuming, or only carrying a mop does not count.
+label_type: temporal_segment
+window_s: 4
+fps: 4
+positive_label: mopping
+hard_negatives:
+  sweeping: sweeping with a broom
+  vacuuming: vacuuming the floor
+  carrying_mop: carrying or putting away a mop without mopping
+prompts:
+  positive:
+  - a person mopping a kitchen floor
+  - a person pushing a mop across the floor
+  negative:
+  - a person sweeping the floor with a broom
+  - a person vacuuming the floor
+detect:
+  prompt: a person. a mop. a broom. a vacuum cleaner.
+  focus: person
+  context:
+  - mop
+  - broom
+  - vacuum cleaner
+keywords:
+- mopping
+- floor cleaning
+- kitchen floor
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+budgets:
+  download_gb: 3.5
+  human_review_pct: 12
+  audit_pct: 5
+qc:
+  initial_band:
+  - 0.1
+  - 0.9
+  target_silver_precision: 0.95
+target:
+  metric: ap
+  floor: 0.85

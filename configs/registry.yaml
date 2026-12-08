@@ -1,0 +1,205 @@
+# Model library. Every model is reached through the same contract (autolabel.models.contract):
+#   kind: http        -> an autolabel model-server container (POST /infer, GET /health, GET /manifest)
+#   kind: openai_vlm  -> a vLLM container (OpenAI API); the thin VLM adapter translates /infer requests
+#   kind: inprocess   -> runs inside the orchestrator (e.g. promoted students that reuse another model's features)
+# The orchestrator only knows models through this file (+ data/registry.local.yaml for promoted students).
+# gpu_mem_gb is used to plan what fits on GPU1 at once.
+# openai_vlm params.context = the prompt budget for few-shot examples from the feedback memory (autolabel.memory):
+#   max_model_len (vLLM --max-model-len), clip_tokens (one 4 s window clip at 4 fps), image_tokens (one image),
+#   max_images (--limit-mm-per-prompt image), margin; optional tokenizer (local dir, offline). Not in the stage cache
+#   key: each window's prompt hash is.
+
+models:
+  siglip-so400m:
+    kind: http
+    adapter: dual_encoder
+    version: google/siglip-so400m-patch14-384
+    endpoint: http://localhost:8101
+    docker_service: siglip
+    tasks: [embed_windows, embed_images, zero_shot_windows, zero_shot_images]   # embed_images: box crops (re-scorer)
+    roles: [prefilter, classifier, features, screen]
+    label_types: [temporal_segment]
+    gpu_mem_gb: 4
+    params: {hf_id: google/siglip-so400m-patch14-384, family: siglip, resolution: 384, batch: 64}
+
+  clip-vit-l14:
+    kind: http
+    adapter: dual_encoder
+    version: openai/clip-vit-large-patch14
+    endpoint: http://localhost:8103
+    docker_service: clip
+    tasks: [embed_windows, zero_shot_windows, zero_shot_images]
+    roles: [prefilter, classifier, features, screen]
+    label_types: [temporal_segment]
+    gpu_mem_gb: 3
+    params: {hf_id: openai/clip-vit-large-patch14, family: clip, resolution: 224, batch: 64}
+
+  gdino-base:
+    kind: http
+    adapter: grounding_dino
+    version: IDEA-Research/grounding-dino-base
+    endpoint: http://localhost:8102
+    docker_service: gdino
+    tasks: [detect_boxes]
+    roles: [crops]
+    label_types: [temporal_segment, bbox_track]
+    gpu_mem_gb: 8   # measured 7.7 GB peak during detect_boxes (1.3 GB idle)
+    params: {hf_id: IDEA-Research/grounding-dino-base, det_fps: 1, box_threshold: 0.2, text_threshold: 0.2, batch: 4}
+
+  qwen3vl-8b:
+    kind: openai_vlm
+    adapter: vlm
+    version: Qwen3-VL-8B-Instruct
+    endpoint: http://localhost:8021/v1
+    docker_service: qwen3vl
+    tasks: [classify_windows, text_yesno, chat_json]
+    roles: [classifier, llm]
+    label_types: [temporal_segment]
+    gpu_mem_gb: 25   # vLLM --gpu-memory-utilization 0.55 caps it at 24.7 GiB (20.4 idle, grows while encoding video)
+    # vLLM samples video at 2 fps unless told otherwise: fps is passed explicitly (eval rule: >= 4 fps)
+    # context: 4 s 360p clip at 4 fps measured ~1.8k prompt tokens in total; ~220 tokens per 640x360 image
+    params: {served_name: qwen3vl, mode: video, fps: 4, concurrency: 16, max_tokens: 24,
+             context: {max_model_len: 12288, clip_tokens: 2000, image_tokens: 256, max_images: 16, margin: 256}}
+
+  internvl3.5-8b:
+    kind: openai_vlm
+    adapter: vlm
+    version: InternVL3_5-8B
+    endpoint: http://localhost:8022/v1
+    docker_service: internvl
+    tasks: [classify_windows, text_yesno, chat_json]
+    roles: [classifier, llm]
+    label_types: [temporal_segment]
+    gpu_mem_gb: 24   # vLLM --gpu-memory-utilization 0.5 (was 0.7 = 33 GB, which never fit beside the other service)
+    # context: the window's 16 frames use the whole 16-image limit, so examples are text only
+    params: {served_name: internvl, mode: images, n_frames: 16, concurrency: 12, max_tokens: 24,
+             context: {max_model_len: 16384, image_tokens: 256, max_images: 16, margin: 256}}
+
+  qwen2.5vl-7b:
+    kind: openai_vlm
+    adapter: vlm
+    version: Qwen2.5-VL-7B-Instruct
+    endpoint: http://localhost:8023/v1
+    docker_service: qwen25vl
+    tasks: [classify_windows, text_yesno, chat_json]
+    roles: [classifier, llm]
+    label_types: [temporal_segment]
+    gpu_mem_gb: 24   # vLLM --gpu-memory-utilization 0.5 (was 0.7 = 33 GB, which never fit beside the other service)
+    # context: the server accepts no images (--limit-mm-per-prompt image 0): text examples only
+    params: {served_name: qwen25, mode: video, fps: 4, concurrency: 16, max_tokens: 24,
+             context: {max_model_len: 16384, clip_tokens: 2000, image_tokens: 256, max_images: 0, margin: 256}}
+
+  tarsier2-7b:                    # our benchmark log s18 (re-test, 2 benchmarks, 584 GT windows): highest pass-2 recall
+    kind: openai_vlm              # (91%) but lowest ranking / precision (AUC 0.946, pass 2 75%); s17's "same precision" did not hold
+    adapter: vlm
+    version: Tarsier2-7b-0115
+    endpoint: http://localhost:8024/v1
+    docker_service: tarsier2
+    tasks: [classify_windows, text_yesno, chat_json]
+    roles: [classifier, llm]
+    label_types: [temporal_segment]
+    gpu_mem_gb: 21   # vLLM --gpu-memory-utilization 0.45
+    # video: the processor reads every frame of the clip (cut at the concept's 4 fps; verified 32 frames per 8 s clip
+    # from the prompt tokens), at half the tokens of the same frames as images: 5,943 windows in 109 min vs 221 min as
+    # 32 images (Qwen3-VL: 84 min). Same ranking (AUC 0.938 vs 0.931) but p(yes) runs high: at 0.5 it keeps 72% of
+    # windows; ~0.99 matches the image mode's 0.5 (our benchmark log s17). fps_kwarg false: vLLM 0.12's Tarsier2
+    # processor fails (HTTP 500) on mm_processor_kwargs.fps, so the adapter sends none
+    params: {served_name: tarsier2, mode: video, fps: 4, fps_kwarg: false, concurrency: 8, max_tokens: 24,
+             context: {max_model_len: 12288, clip_tokens: 2400, image_tokens: 301, max_images: 16, margin: 256}}
+
+  reviso-9b:                      # the default window labeller (our benchmark log s18): best ranking and pass-2 precision of
+    kind: openai_vlm              # the four VLMs tested (pooled 584 GT windows: AUC 0.975, AP 0.929, pass 2 87% / recall 89%
+    adapter: vlm                  # vs Qwen3-VL 84% / 86%, Tarsier2 75% / 91%); pass 1 as fast as Qwen3-VL (40 vs 41 min / 6.1k windows)
+    version: Reviso@7423a36 (Qwen3.5-9B fine-tune, HF TengfeiLiuCoder/Reviso)
+    endpoint: http://localhost:8025/v1
+    docker_service: reviso
+    tasks: [classify_windows]
+    roles: [classifier]           # not the `llm` (llm.model stays qwen3vl-8b): in the live agent test it routed 5/8 requests
+                                  # right vs Qwen3-VL 8/8 (refused a labelling request, raw <tool_call> in a reply); s18
+    label_types: [temporal_segment]
+    gpu_mem_gb: 24   # vLLM --gpu-memory-utilization 0.6 caps it at 24 GiB on the 40 GB A100 (measured 22.5 GiB: weights 17.7,
+                     # KV 4 GiB = 32k tokens); start-up ~5 min (vLLM's multimodal profiling), so each GPU1 swap costs that
+    # served by vLLM >= 0.19 (Qwen3.5; vLLM 0.12 cannot load it; compose service `reviso`) with a no-think chat template
+    # (else every answer opens with <think> and p(yes) of the first token is 0) and --media-io-kwargs video fps 4 (the
+    # video loader samples 2 fps otherwise; per-request fps is ignored). vLLM 0.19 and 0.31 give the same ranking (s18).
+    # real_keep: its REAL answers are under-confident on real footage (at the shared 0.8 it loses ~10
+    # points of pass-2 recall); 0.2 passes the same share of real windows as Qwen3-VL at 0.8, cartoons still score ~0
+    params: {served_name: reviso, mode: video, fps: 4, concurrency: 16, max_tokens: 24, real_keep: 0.2,
+             context: {max_model_len: 12288, clip_tokens: 2000, image_tokens: 256, max_images: 16, margin: 256}}
+    # zero-shot prior (autolabel.orchestrator.selection.candidate_prior): pass-1 AP, Y vs rest, on hand-labelled GT of
+    # floor mopping / sweeping / vacuuming (2 independent samples, 584 windows; Qwen3-VL 0.924, Tarsier2 0.888)
+    metrics: {selection_prior: {source: seed, metric: ap, label_type: temporal_segment, value: 0.929, n: 584,
+                                ref: our benchmark log s18}}
+
+  # ---- box / mask labelling (label_type bbox_track, mask): open-vocab detectors + promptable segmenters ----
+  # Ranked per concept by autolabel.boxes (AP50 / mean IoU on box GT, or reviewer verdicts). In-house box benchmark prior:
+  # MM-Grounding-DINO large best (+2.6 phrase-matched F1), OWLv2-large best of the rest; gdino-base and owlv2-base
+  # are the cheaper candidates. Detector params are only defaults: the box spec's queries/thresholds override them.
+  mmgdino-large:
+    kind: http
+    adapter: grounding_dino
+    version: openmmlab-community/mm_grounding_dino_large_all
+    endpoint: http://localhost:8104
+    docker_service: mmgdino
+    tasks: [detect_boxes]
+    roles: [detector]
+    label_types: [bbox_track, mask]
+    gpu_mem_gb: 11  # measured 10.5 GB at batch 1 (35 GB at batch 4: keep 1; ~0.5 s/frame either way)
+    params: {hf_id: openmmlab-community/mm_grounding_dino_large_all, det_fps: 1, box_threshold: 0.15, text_threshold: 0.15, batch: 1}
+
+  owlv2-large:
+    kind: http
+    adapter: owlv2
+    version: google/owlv2-large-patch14-ensemble
+    endpoint: http://localhost:8105
+    docker_service: owlv2
+    tasks: [detect_boxes]
+    roles: [detector]
+    label_types: [bbox_track, mask]
+    gpu_mem_gb: 7   # measured 6.5 GB at batch 1 (19 GB at batch 4, no faster); ~0.47 s/frame
+    params: {hf_id: google/owlv2-large-patch14-ensemble, det_fps: 1, box_threshold: 0.1, nms_iou: 0.5, batch: 1}
+
+  owlv2-base:
+    kind: http
+    adapter: owlv2
+    version: google/owlv2-base-patch16-ensemble
+    endpoint: http://localhost:8106
+    docker_service: owlv2b
+    tasks: [detect_boxes]
+    roles: [detector]
+    label_types: [bbox_track, mask]
+    gpu_mem_gb: 8   # measured 7.4 GB at batch 4; ~0.19 s/frame
+    params: {hf_id: google/owlv2-base-patch16-ensemble, det_fps: 1, box_threshold: 0.1, nms_iou: 0.5, batch: 4}
+
+  # SAM3 (facebook/sam3): transformers 4.57 has no SAM3 classes, so the container is the local sam3:latest image
+  # (Meta's sam3 package) running our model server; on the host (AUTOLABEL_INPROCESS=1) the same checkpoint loads
+  # through ultralytics (box prompts only). segment_boxes = box-prompted masks; detect_boxes = text concept prompts.
+  sam3:
+    kind: http
+    adapter: sam
+    version: facebook/sam3
+    endpoint: http://localhost:8107
+    docker_service: sam3
+    tasks: [segment_boxes, detect_boxes]
+    roles: [segmenter, detector]
+    label_types: [bbox_track, mask]
+    gpu_mem_gb: 7   # measured 6.2 GB in the container after box + text prompts (4.2 GB via ultralytics)
+    params: {backend: auto, checkpoint: /data/hf_cache/hub/models--facebook--sam3/snapshots/3c879f39826c281e95690f02c7821c4de09afae7/sam3.pt, det_fps: 1, box_threshold: 0.3}
+
+  # ---- opt-in example (NOT active): SigLIP on ONNX Runtime through the same generic server and /infer contract ----
+  # Prototype of 2026-10-16. A NEW id keeps a separate embedding cache. Needs an image
+  # with onnxruntime-gpu + tokenizers (none exists yet) and the export under data/serving/ (git-ignored):
+  #   python -m autolabel.models.adapters.onnx_dual_encoder export --hf-id google/siglip-so400m-patch14-384 \
+  #     --out data/serving/siglip-so400m/onnx-fp16
+  # siglip-so400m-onnx:
+  #   kind: http
+  #   adapter: onnx_dual_encoder
+  #   version: google/siglip-so400m-patch14-384+onnx-fp16
+  #   endpoint: http://localhost:8108
+  #   docker_service: siglip_onnx
+  #   tasks: [embed_windows, zero_shot_windows, zero_shot_images]
+  #   roles: [prefilter, classifier, features, screen]
+  #   label_types: [temporal_segment]
+  #   gpu_mem_gb: 6   # measured 5.2 GB peak at batch 32 (CUDA EP; torch: 3.0 GB)
+  #   params: {onnx_dir: data/serving/siglip-so400m/onnx-fp16, family: siglip, resolution: 384, batch: 32,
+  #            providers: [CUDAExecutionProvider, CPUExecutionProvider]}

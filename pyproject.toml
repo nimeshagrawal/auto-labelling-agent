@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autolabel"
+version = "0.1.0"
+description = "Concept data engine: find videos, auto-label them with a library of foundation models, route doubtful cases to humans, learn from reviews, retrain."
+requires-python = ">=3.10"
+dependencies = [
+  "pyyaml", "pydantic>=2", "numpy", "scikit-learn", "requests", "openai>=1.0",
+  "psutil", "pillow", "fastapi", "uvicorn",
+]
+
+[project.optional-dependencies]
+gpu = ["torch", "transformers"]
+gcs = ["google-cloud-storage>=2.10"]
+dev = ["pytest"]
+
+[project.scripts]
+autolabel = "autolabel.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["autolabel*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

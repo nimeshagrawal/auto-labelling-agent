@@ -1,0 +1,55 @@
+# Concept spec: a person interacting with a vacuum cleaner. floor-cleaning sheet 2026-11-04: the reviewers mark INTERACTIONS with the tool (holding, carrying, using,
+# bucket handling, hand-wiping the floor), not only the cleaning action (floor_* concepts). 
+# 4 s window variant of vacuum_interaction (short handling moments, floor-cleaning interactions 2026-11-05).
+
+concept: vacuum_interaction_w4
+version: 1
+description: a person interacting with a vacuum cleaner
+question: 'is a person INTERACTING with a vacuum cleaner (upright, stick, handheld or canister) in this clip? Counts:
+  vacuuming, holding or carrying the vacuum, plugging it in or handling its cord, emptying or attaching parts. Does
+  not count: a vacuum only standing there with nobody touching it, a robot vacuum moving on its own, sweeping, mopping.'
+label_type: temporal_segment
+window_s: 4
+fps: 4
+positive_label: vacuum_interaction
+hard_negatives:
+  idle_vacuum: a vacuum cleaner standing untouched
+  robot_vacuum: a robot vacuum moving on its own
+  broom: holding or using a broom
+prompts:
+  positive:
+  - a person holding or carrying a vacuum cleaner
+  - a person vacuuming the floor
+  - a person handling a vacuum cleaner cord
+  negative:
+  - an empty kitchen floor
+  - a person cooking at the stove
+detect:
+  prompt: a person. a mop. a bucket. a broom. a dustpan. a vacuum cleaner.
+  focus: person
+  context:
+  - mop
+  - bucket
+  - broom
+  - dustpan
+  - vacuum cleaner
+keywords:
+- vacuum interaction
+- floor cleaning
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+budgets:
+  download_gb: 0.0
+  human_review_pct: 12
+  audit_pct: 5
+qc:
+  initial_band:
+  - 0.1
+  - 0.9
+  target_silver_precision: 0.95
+target:
+  metric: ap
+  floor: 0.85

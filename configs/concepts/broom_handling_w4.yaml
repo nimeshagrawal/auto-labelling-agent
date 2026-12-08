@@ -1,0 +1,55 @@
+# Concept spec: a person handling a broom WITHOUT sweeping (floor-cleaning interactions, 2026-11-04: the reviewers want tool interactions
+# that are not the cleaning action itself; examples in a reviewer-labelled interactions sheet). Direct-question variant of
+# broom_interaction x (1 - floor_sweeping).
+# 4 s window variant of broom_handling (short handling moments, floor-cleaning interactions 2026-11-05).
+
+concept: broom_handling_w4
+version: 1
+description: a person handling a broom without sweeping
+question: 'is a person HANDLING a broom or a dustpan WITHOUT sweeping in this clip? Counts: holding, carrying, picking
+  up or putting away the broom or dustpan, walking with it, emptying the dustpan. Does not count: actively sweeping
+  the floor, or a broom leaning untouched.'
+label_type: temporal_segment
+window_s: 4
+fps: 4
+positive_label: broom_handling
+hard_negatives:
+  sweeping: actively sweeping the floor
+  idle_broom: a broom standing untouched
+  other_tool: handling a mop or vacuum
+prompts:
+  positive:
+  - a person carrying a broom
+  - a person holding a broom while walking
+  - a person emptying a dustpan into a bin
+  negative:
+  - a person sweeping the floor
+  - an empty kitchen floor
+detect:
+  prompt: a person. a mop. a bucket. a broom. a dustpan. a vacuum cleaner.
+  focus: person
+  context:
+  - mop
+  - bucket
+  - broom
+  - dustpan
+  - vacuum cleaner
+keywords:
+- broom handling
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+budgets:
+  download_gb: 0.0
+  human_review_pct: 12
+  audit_pct: 5
+qc:
+  initial_band:
+  - 0.1
+  - 0.9
+  target_silver_precision: 0.95
+target:
+  metric: ap
+  floor: 0.85

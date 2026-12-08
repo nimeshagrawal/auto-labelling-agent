@@ -1,0 +1,55 @@
+# Concept spec: a person handling a vacuum WITHOUT vacuuming (floor-cleaning interactions, 2026-11-04: the reviewers want tool interactions
+# that are not the cleaning action itself; examples in a reviewer-labelled interactions sheet). Direct-question variant of
+# vacuum_interaction x (1 - floor_vacuuming).
+
+concept: vacuum_handling
+version: 1
+description: a person handling a vacuum without vacuuming
+question: 'is a person HANDLING a vacuum cleaner WITHOUT vacuuming in this clip? Counts: holding, carrying, picking up or
+  putting away the vacuum, plugging it in or winding its cord, emptying its bin, attaching parts. Does not count: actively
+  vacuuming the floor (moving the running vacuum over the floor), a vacuum standing untouched, or a robot vacuum.'
+label_type: temporal_segment
+window_s: 8
+fps: 4
+positive_label: vacuum_handling
+hard_negatives:
+  vacuuming: actively vacuuming the floor
+  idle_vacuum: a vacuum standing untouched
+  robot_vacuum: a robot vacuum
+prompts:
+  positive:
+  - a person carrying a vacuum cleaner
+  - a person plugging in a vacuum cleaner
+  - a person winding a vacuum cleaner cord
+  - a person holding a stick vacuum while standing
+  negative:
+  - a person vacuuming the floor
+  - an empty kitchen floor
+detect:
+  prompt: a person. a mop. a bucket. a broom. a dustpan. a vacuum cleaner.
+  focus: person
+  context:
+  - mop
+  - bucket
+  - broom
+  - dustpan
+  - vacuum cleaner
+keywords:
+- vacuum handling
+gt:
+  split_by: channel
+  seed_videos: 0
+  pool_videos: 0
+  random_seed: 0
+budgets:
+  download_gb: 0.0
+  human_review_pct: 12
+  audit_pct: 5
+qc:
+  initial_band:
+  - 0.1
+  - 0.9
+  target_silver_precision: 0.95
+target:
+  metric: ap
+  floor: 0.85

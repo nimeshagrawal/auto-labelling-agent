@@ -1,0 +1,83 @@
+# docker compose up -d postgres    -> database only (for run.py / tests on the host)
+# docker compose up -d --build     -> database + LangGraph server (Aegra) on :2026 + chat UI on :3000
+#                                     + tracing dashboard (Phoenix) on :6006
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-autolabel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-autolabel}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql   # pg18 image keeps data under /var/lib/postgresql/18
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-autolabel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  agent:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_BROKER_ENABLED: "false"   # single instance; runs execute in-process
+      OTEL_TARGETS: PHOENIX           # send every step, prompt, LLM answer and tool call to Phoenix
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006/v1/traces
+      OTEL_SERVICE_NAME: autolabel
+      OUTPUT_DIR: /app/outputs
+      # labeling agent -> auto-labelling engine on the GPU host (docs/ENGINE_API.md); .env overrides these
+      AUTOLABEL_URL: ${AUTOLABEL_URL:-http://host.docker.internal:9001}
+      AUTOLABEL_CONCEPT: ${AUTOLABEL_CONCEPT:-shaving_face}
+      AUTOLABEL_TOKEN: ${AUTOLABEL_TOKEN:-}
+    ports:
+      - "${PORT:-2026}:2026"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach vLLM running on the host
+    user: "${UID:-1000}:${GID:-1000}"          # CSVs on the host are owned by you
+    volumes:
+      - ./outputs:/app/outputs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      phoenix:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:2026/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:2026}   # as the browser sees the server
+        NEXT_PUBLIC_ASSISTANT_ID: main   # the UI talks to the main agent
+    restart: unless-stopped
+    ports:
+      - "${UI_PORT:-3000}:3000"
+    depends_on:
+      - agent
+
+  phoenix:   # tracing UI: http://localhost:6006 (Arize Phoenix, Elastic License 2.0 -- free for internal use)
+    image: arizephoenix/phoenix:version-20.21.0
+    restart: unless-stopped
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+    ports:
+      - "${PHOENIX_PORT:-6006}:6006"
+    volumes:
+      - phoenix_data:/mnt/data
+
+volumes:
+  postgres_data:
+  phoenix_data:

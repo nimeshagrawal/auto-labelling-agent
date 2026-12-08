@@ -1,0 +1,105 @@
+# Concept spec: the single source of configuration for one concept.
+# Every downstream config (screening thresholds, model prompts, QC routing, dataset build, training config)
+# is generated from this file. Draft a new one with `autolabel spec draft "<one-line request>"`.
+
+concept: shaving_face
+version: 1
+description: a person actively shaving their face or neck
+question: >-
+  is a person actively shaving their FACE or NECK (a razor, safety razor, straight razor,
+  electric shaver or face-shaving blade touching or moving over facial skin, including a barber
+  shaving a client)?
+label_type: temporal_segment
+selection: {mode: few_shot}   # preserve the established seed-GT bake-off for this concept
+window_s: 4
+fps: 4
+positive_label: shaving_face
+
+# Look-alikes the models confuse with the concept. They are told to the VLM, used for QC routing,
+# and kept as separate GT classes so errors can be counted per class.
+hard_negatives:
+  applying_lather: applying shaving cream or lather
+  beard_trimmer: trimming a beard with a guarded trimmer
+  shaving_other_body: shaving the head, legs or body
+  holding_razor: just holding or showing a razor
+  manikin: shaving a training manikin or dummy head
+
+attributes:
+  tool: [cartridge_razor, safety_razor, straight_razor, electric_shaver, face_blade, trimmer, none]
+
+# Zero-shot prompts for dual encoders (SigLIP/CLIP). Trials: the positive max works; negative margins hurt.
+prompts:
+  positive:
+    - a photo of a man shaving his face with a razor
+    - a person shaving their cheek with a razor blade
+    - a barber shaving a man's face with a straight razor
+    - a man shaving his beard with an electric shaver on his face
+    - a close-up of a razor gliding over shaving cream on a face
+    - a woman shaving her face with a small razor
+  negative:
+    - a man applying shaving cream to his face
+    - a man trimming his beard with a trimmer
+    - a man holding a razor and talking to the camera
+    - a person shaving their legs
+    - a person shaving their head
+
+# Open-vocabulary detector prompt used to build tight crops (face + hand/tool) for the VLM.
+detect:
+  prompt: a human face. a hand. a razor. an electric shaver.
+  focus: face
+  context: [hand, razor, shaver]
+
+keywords: [shave, shaving, razor, shaver, lather, barber, dermaplan]
+
+sources:
+  youtube:
+    # High-yield query families from the overnight trial (straight razor / barber / ASMR / electric / how-to).
+    queries:
+      - straight razor shave self
+      - barber hot towel straight razor shave
+      - asmr barber shave
+      - electric shaver shave test face
+      - how to shave your face with a razor
+      - safety razor wet shave
+      - dermaplaning face shaving women at home
+    max_results_per_query: 12
+    min_duration_s: 30
+    max_duration_s: 1300
+
+gt:
+  split_by: channel          # never split one channel across train/test
+  seed_videos: 20
+  pool_videos: 15
+  random_seed: 0
+
+budgets:
+  download_gb: 2.0
+  human_review_pct: 12       # share of labelled windows sent to the labelling team
+  audit_pct: 5               # random audit of auto-accepted windows (measures silver precision)
+
+qc:
+  initial_band: [0.1, 0.9]   # p in (low, high) -> human review until feedback recalibrates it
+  target_silver_precision: 0.95
+  review_on_activity_conflict: true
+
+target:
+  metric: ap
+  floor: 0.85
+  promote_margin: 0.005
+
+# Who / where the action is: on the keyframes of every window labelled shaving_face, detect the face and keep the one
+# Qwen3-VL confirms (loop step `boxes`, autolabel.boxes.labels.action_boxes): the labels carry boxes, not only time
+# segments. Accuracy of this construction measured on restaurant footage in our benchmark log (action boxes).
+boxes:
+  classes:
+    shaving_face: [a person's face, a man's face]
+  det_fps: 2
+  box_threshold: 0.1
+  max_dets: 5
+  iou: 0.5
+  merge_iou: 0.7
+  detectors: [owlv2-base]
+  verifiers: [qwen3vl-8b]
+  verify_prompt: "This image is a crop around one detected face. First answer yes or no: is this person shaving their face or neck with a razor or shaver right now?\nThen give the object. Format exactly: <yes|no>; <object>\nobject one of: {label}, other"
+  verify_min_score: 0.05
+  segment_min_score: 0.3     # action boxes keep checked boxes with score >= this
